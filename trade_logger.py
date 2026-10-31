@@ -5,7 +5,13 @@
 """
 import datetime
 import os
-import fcntl
+from contextlib import contextmanager
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl; use its native byte-range lock.
+    fcntl = None
+    import msvcrt
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 STRATEGY_LOG = os.path.join(_DIR, 'strategy_log.local.md')
@@ -13,6 +19,27 @@ STRATEGY_LOG = os.path.join(_DIR, 'strategy_log.local.md')
 _SECTION_HEADER = '## 📒 全部买卖记录（自动追加，手动/自动交易成交后都会写这里，最新在最上面）'
 _TABLE_HEAD = '| 时间 | 账户 | 操作 | 标的 | 数量 | 价格 | 来源 | 委托号 |'
 _TABLE_SEP = '|------|------|------|------|------|------|------|--------|'
+
+
+@contextmanager
+def _exclusive_file_lock(handle):
+    """Lock the log while replacing its contents on POSIX and Windows."""
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+
+    # Windows permits locking a byte range extending beyond the current EOF.
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+    try:
+        yield
+    finally:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def record_trade(account, action, code, name='', qty=0, price=None, order_id=None, source='自动'):
@@ -30,8 +57,7 @@ def record_trade(account, action, code, name='', qty=0, price=None, order_id=Non
             open(STRATEGY_LOG, 'a', encoding='utf-8').close()
 
         with open(STRATEGY_LOG, 'r+', encoding='utf-8') as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            try:
+            with _exclusive_file_lock(f):
                 content = f.read()
                 if _TABLE_SEP in content:
                     content = content.replace(_TABLE_SEP, _TABLE_SEP + '\n' + row, 1)
@@ -40,7 +66,6 @@ def record_trade(account, action, code, name='', qty=0, price=None, order_id=Non
                 f.seek(0)
                 f.write(content)
                 f.truncate()
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                f.flush()
     except Exception as e:
         print(f'⚠️ 写strategy_log.md交易记录失败: {e}')

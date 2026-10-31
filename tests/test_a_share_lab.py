@@ -6,10 +6,14 @@ from a_share_lab.engine import (
     StrategySpec,
     _stamp_tax,
     _buy_blocked,
+    _sell_blocked,
+    _metrics,
+    _position_scale,
     _lot_size,
     _quantity_step,
     _tick_price,
     _transfer_fee,
+    _dividend_tax_rate,
     prepare_features,
     prepare_sequoia_features,
     run_backtest,
@@ -238,6 +242,66 @@ def test_t_plus_one_prevents_same_day_stop_exit():
     assert trade["reason"] in {"stop", "stop_gap"}
 
 
+def test_corporate_action_preserves_value_and_waits_for_stock_listing():
+    dates = pd.to_datetime(['2024-01-01', '2024-01-02', '2024-01-03', '2024-01-04'])
+    prices = pd.DataFrame([
+        _row(dates[0], 'sh.600000', 10, 10.6, 9.9, 10.5, 10),
+        _row(dates[1], 'sh.600000', 10, 10.1, 9.9, 10, 10.5),
+        _row(dates[2], 'sh.600000', 5, 5.1, 4.9, 5, 5),
+        _row(dates[3], 'sh.600000', 5, 5.1, 4.9, 5, 5),
+    ])
+    actions = pd.DataFrame([{'code': 'sh.600000', 'dividRegistDate': dates[1],
+        'dividOperateDate': dates[2], 'dividPayDate': dates[2],
+        'dividStockMarketDate': dates[3], 'dividStocksPs': 1.0,
+        'dividReserveToStockPs': 0, 'dividCashPsBeforeTax': 0}])
+    spec = StrategySpec(name='action', entry_model='daily_breakout', max_positions=1,
+        stop_loss=-0.05, take_profit=None, max_holding_days=None,
+        minimum_history=1, require_previous_day_up=False)
+    result = run_backtest(prices, _memberships(['sh.600000']), _benchmark(dates), spec,
+        str(dates[0].date()), str(dates[-1].date()), corporate_actions=actions)
+    assert result['trades'].empty
+    event = result['corporate_action_audit'].iloc[0]
+    assert result['open_positions'].iloc[0]['shares'] == 2 * event['shares_at_registration']
+    assert event['bonus_shares'] == event['shares_at_registration']
+    assert result['equity_curve'].iloc[-1]['equity'] > 990_000
+
+
+def test_cash_dividend_remains_receivable_after_selling_before_payment():
+    dates = pd.to_datetime(['2024-01-01', '2024-01-02', '2024-01-03', '2024-01-04'])
+    prices = pd.DataFrame([
+        _row(dates[0], 'sh.600000', 10, 10.6, 9.9, 10.5, 10),
+        _row(dates[1], 'sh.600000', 10, 10.1, 9.9, 10, 10.5),
+        _row(dates[2], 'sh.600000', 9, 9.1, 8.9, 9, 9),
+        _row(dates[3], 'sh.600000', 9, 9.1, 8.9, 9, 9),
+    ])
+    action = pd.DataFrame([{'code': 'sh.600000', 'dividRegistDate': dates[1],
+        'dividOperateDate': dates[2], 'dividPayDate': dates[3],
+        'dividStockMarketDate': dates[2], 'dividStocksPs': 0,
+        'dividReserveToStockPs': 0, 'dividCashPsBeforeTax': 1}])
+    spec = StrategySpec(name='dividend', entry_model='daily_breakout', max_positions=1,
+        stop_loss=-0.5, take_profit=None, max_holding_days=1,
+        minimum_history=1, require_previous_day_up=False)
+    result = run_backtest(prices, _memberships(['sh.600000']), _benchmark(dates), spec,
+        str(dates[0].date()), str(dates[-1].date()), corporate_actions=action)
+    assert result['trades'].iloc[0]['exit_date'] == dates[2]
+    assert result['equity_curve'].iloc[2]['equity'] == pytest.approx(result['equity_curve'].iloc[3]['equity'])
+    assert result['equity_curve'].iloc[-1]['cash'] > 990_000
+    taxed = run_backtest(prices, _memberships(['sh.600000']), _benchmark(dates), spec,
+        str(dates[0].date()), str(dates[-1].date()),
+        config=BacktestConfig(personal_dividend_tax=True), corporate_actions=action)
+    dividend = taxed['corporate_action_audit'].iloc[0]['cash_gross']
+    assert taxed['trades'].iloc[0]['dividend_tax'] == pytest.approx(dividend * 0.2)
+    assert result['metrics']['final_equity'] - taxed['metrics']['final_equity'] == pytest.approx(dividend * 0.2)
+
+
+def test_dividend_tax_calendar_thresholds():
+    bought = pd.Timestamp('2024-01-31')
+    assert _dividend_tax_rate(bought, pd.Timestamp('2024-02-29')) == 0.20
+    assert _dividend_tax_rate(bought, pd.Timestamp('2024-03-01')) == 0.10
+    assert _dividend_tax_rate(bought, pd.Timestamp('2025-01-31')) == 0.10
+    assert _dividend_tax_rate(bought, pd.Timestamp('2025-02-01')) == 0.0
+
+
 def test_later_slot_targets_total_equity_not_remaining_cash():
     dates = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
     rows = [
@@ -309,6 +373,38 @@ def test_one_price_limit_up_is_not_assumed_buyable():
     row = pd.Series(_row("2024-01-02", "sh.600000", 11, 11, 11, 11, 10))
     row["daily_return"] = 0.10
     assert _buy_blocked(row) is True
+
+
+def test_open_limit_fill_does_not_use_later_high_low_or_volume():
+    row = pd.Series(_row('2024-01-02', 'sh.600000', 11, 11, 10.5, 10.8, 10))
+    assert _buy_blocked(row)
+    row['low'] = 11
+    row['close'] = 11
+    row['volume'] = 0
+    assert _buy_blocked(row)
+
+
+def test_st_main_board_down_limit_but_growth_board_uses_twenty_percent():
+    row = pd.Series(_row('2024-01-02', 'sh.600000', 9.5, 10, 9.5, 9.8, 10))
+    row['isST'] = 1
+    assert _sell_blocked(row)
+    row['code'] = 'sz.300001'
+    assert not _sell_blocked(row)
+
+
+def test_max_drawdown_includes_initial_capital():
+    curve = pd.DataFrame({'date': pd.to_datetime(['2024-01-01', '2024-01-02']),
+                          'equity': [900_000, 950_000], 'exposure': [0., 0.]})
+    assert _metrics(curve, pd.DataFrame(), 1_000_000, 0)['max_drawdown'] == pytest.approx(-0.1)
+
+
+def test_market_sizing_uses_prior_close_data():
+    dates = pd.to_datetime(['2024-01-01', '2024-01-02'])
+    market = pd.DataFrame({'close': [110., 80.], 'ma60': [100., 100.]}, index=dates)
+    spec = StrategySpec(name='gate', entry_model='daily_breakout', max_positions=1,
+                        stop_loss=-0.05, take_profit=None, max_holding_days=None,
+                        position_scaling='market_ma60_tiered')
+    assert _position_scale(dates[1], market.shift(1), spec) == 1.0
 
 
 def test_same_bar_stop_and_target_uses_conservative_stop_path():

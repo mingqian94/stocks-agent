@@ -1,0 +1,18 @@
+{
+  "corporate_action_source": "BaoStock query_dividend_data, yearType=operate",
+  "coverage": "all membership symbols, all calendar years 2021-2026",
+  "action_records": 6970,
+  "manual_overrides": "research/corporate_action_overrides.csv, backed by company announcements",
+  "cash_dividend_tax": "individual full-lot holding-period tax deducted on sale; no deferred tax provision for open positions",
+  "bonus_stock": "whole position blocked from sale until bonus shares listed",
+  "opening_fills": "blocked at opening price limit; no intraday unlock assumed at the open",
+  "st_limit": "main board 5%; STAR and ChiNext 20%",
+  "benchmark": "CSI800 price index, no dividend reinvestment",
+  "unsupported": [
+    "rights issues",
+    "fractional shares rounded approximately",
+    "partial sales / multiple acquisition lots",
+    "open-position unrealized tax liability"
+  ],
+  "data_quality": "successful empty responses are not independently verified"
+}

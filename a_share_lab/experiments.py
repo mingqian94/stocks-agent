@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .data import default_cache_dir, download_public_bundle, load_public_bundle
+from .data import default_cache_dir, download_public_bundle, load_public_bundle, validate_cache_coverage
 from .engine import BacktestConfig, StrategySpec, prepare_features, run_backtest
 
 
@@ -231,7 +231,8 @@ def _annual_rows(result: dict, split: str) -> list[dict]:
     curve = result["equity_curve"].copy()
     if curve.empty:
         return []
-    curve["daily_return"] = curve["equity"].pct_change().fillna(0.0)
+    curve["daily_return"] = curve["equity"].pct_change()
+    curve.loc[curve.index[0], "daily_return"] = curve["equity"].iloc[0] / result["initial_capital"] - 1.0
     curve["year"] = curve["date"].dt.year
     rows = []
     for year, group in curve.groupby("year"):
@@ -259,22 +260,39 @@ def run_experiments(
     output_dir: Path,
     download: bool = False,
     refresh: bool = False,
+    socket_timeout_seconds: float = 30.0,
+    max_consecutive_failures: int = 5,
+    corporate_actions: pd.DataFrame | None = None,
+    personal_dividend_tax: bool = False,
 ) -> pd.DataFrame:
+    if not download:
+        validate_cache_coverage(cache_dir, start_date, end_date)
     bundle = (
-        download_public_bundle(start_date, end_date, cache_dir=cache_dir, refresh=refresh)
+        download_public_bundle(
+            start_date,
+            end_date,
+            cache_dir=cache_dir,
+            refresh=refresh,
+            socket_timeout_seconds=socket_timeout_seconds,
+            max_consecutive_failures=max_consecutive_failures,
+        )
         if download
         else load_public_bundle(cache_dir)
     )
+    if download:
+        validate_cache_coverage(cache_dir, start_date, end_date)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "a_share_data_quality.json").write_text(
         json.dumps(_data_quality(bundle, end_date), ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    config = BacktestConfig()
+    config = BacktestConfig(personal_dividend_tax=personal_dividend_tax)
     print("Preparing lag-safe features once for all experiments", flush=True)
     prepared_prices = prepare_features(bundle.prices)
     records: list[dict] = []
     annual_records: list[dict] = []
+    action_audits: list[pd.DataFrame] = []
+    position_audits: list[pd.DataFrame] = []
     all_specs = strategy_presets()
     for number, spec in enumerate(all_specs, start=1):
         print(f"Experiment {number}/{len(all_specs)}: {spec.name}", flush=True)
@@ -290,12 +308,33 @@ def run_experiments(
                 start_date=split_start,
                 end_date=split_end,
                 config=config,
+                corporate_actions=corporate_actions,
             )
             records.append(_flat_result(result, split))
             annual_records.extend(_annual_rows(result, split))
+            if not result['corporate_action_audit'].empty:
+                audit = result['corporate_action_audit'].copy()
+                audit.insert(0, 'strategy', spec.name)
+                audit.insert(1, 'split', split)
+                action_audits.append(audit)
+            trades = result['trades'].copy()
+            trades['position_status'] = 'closed'
+            opens = result['open_positions'].copy()
+            if not opens.empty:
+                opens['exit_date'] = pd.Timestamp(split_end) + pd.Timedelta(days=1)
+                opens['position_status'] = 'open_at_end'
+            combined = pd.concat([trades, opens], ignore_index=True)
+            if not combined.empty:
+                combined.insert(0, 'strategy', spec.name)
+                combined.insert(1, 'split', split)
+                position_audits.append(combined)
 
     summary = pd.DataFrame(records).sort_values(["split", "sharpe"], ascending=[True, False])
     summary.to_csv(output_dir / "a_share_strategy_summary.csv", index=False, encoding="utf-8-sig")
+    if action_audits:
+        pd.concat(action_audits, ignore_index=True).to_csv(output_dir / 'corporate_actions_held.csv', index=False, encoding='utf-8-sig')
+    if position_audits:
+        pd.concat(position_audits, ignore_index=True).to_csv(output_dir / 'positions.csv', index=False, encoding='utf-8-sig')
     pd.DataFrame(annual_records).to_csv(
         output_dir / "a_share_strategy_annual.csv", index=False, encoding="utf-8-sig"
     )
@@ -312,7 +351,7 @@ def run_experiments(
     ].head(3)
     specs_by_name = {spec.name: spec for spec in all_specs}
     stress_records: list[dict] = []
-    high_cost = BacktestConfig(commission_rate=0.0005, slippage_bps=10.0)
+    high_cost = BacktestConfig(commission_rate=0.0005, slippage_bps=10.0, personal_dividend_tax=personal_dividend_tax)
     for name in top_names:
         result = run_backtest(
             prices=prepared_prices,
@@ -322,6 +361,7 @@ def run_experiments(
             start_date=test_start,
             end_date=end_date,
             config=high_cost,
+            corporate_actions=corporate_actions,
         )
         record = _flat_result(result, "test")
         record["cost_case"] = "high_10bp_slippage_5bp_commission"
@@ -346,6 +386,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--download", action="store_true", help="Download or resume the public BaoStock cache")
     parser.add_argument("--refresh", action="store_true", help="Replace existing cache files")
+    parser.add_argument(
+        "--socket-timeout", type=float, default=30.0,
+        help="Fail a blocked BaoStock request after this many seconds",
+    )
+    parser.add_argument(
+        "--max-consecutive-failures", type=int, default=5,
+        help="Abort instead of continuing after this many failed symbols",
+    )
     return parser
 
 
@@ -360,6 +408,8 @@ def main() -> None:
         output_dir=args.output_dir,
         download=args.download,
         refresh=args.refresh,
+        socket_timeout_seconds=args.socket_timeout,
+        max_consecutive_failures=args.max_consecutive_failures,
     )
     display_columns = [
         "strategy", "split", "total_return", "annual_return", "max_drawdown", "sharpe",

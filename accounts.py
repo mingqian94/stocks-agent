@@ -7,7 +7,18 @@
 #   PERIODS   —— 比赛周期战绩（每期起止时间、初始/期末资金），每期比赛都会新增一条
 import datetime
 import re
-from keys_config import get_key, is_pending
+try:
+    from keys_config import get_key, is_pending
+except ModuleNotFoundError as error:
+    if error.name != 'keys_config':
+        raise
+    # A fresh clone must remain safe and testable before a user creates the
+    # ignored local key file.  Missing configuration is always fail-closed.
+    def get_key(account_id):
+        return ""
+
+    def is_pending(account_id):
+        return True
 
 # 华泰证券杯初赛已结束（无下一轮，2026.07.21用户确认），ht_7493/ht_8268 永久停用。
 # auto_trade写死False、status写死'retired'——不再跟is_pending()挂钩，防止以后误改key配置就又被启用。

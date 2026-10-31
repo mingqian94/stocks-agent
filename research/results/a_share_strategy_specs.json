@@ -18,8 +18,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_rank_10_time1",
@@ -40,8 +42,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_rank_10_time2",
@@ -62,8 +66,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_rank_no_touch_10_time1",
@@ -84,8 +90,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": true,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_rank_no_touch_10_time2",
@@ -106,8 +114,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": true,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time1",
@@ -128,8 +138,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time2",
@@ -150,8 +162,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time3",
@@ -172,8 +186,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time5",
@@ -194,8 +210,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time5_market_ma20",
@@ -216,8 +234,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "ma20"
+    "market_gate": "ma20",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time5_market_ma60",
@@ -238,8 +258,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "ma60"
+    "market_gate": "ma60",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_2_time10",
@@ -260,8 +282,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "daily_breakout_4_time10",
@@ -282,8 +306,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "momentum5_4_time10",
@@ -304,8 +330,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "risk_adjusted20_4_ma20",
@@ -326,8 +354,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "risk_adjusted20_6_ma20",
@@ -348,8 +378,10 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   },
   {
     "name": "reversal10_4_time5",
@@ -370,7 +402,9 @@
     "maximum_return_20d": 0.4,
     "minimum_return_10d": -0.3,
     "maximum_return_10d": -0.08,
+    "minimum_external_score": 0.0,
     "exclude_limit_touch": false,
-    "market_gate": "none"
+    "market_gate": "none",
+    "position_scaling": "none"
   }
 ]

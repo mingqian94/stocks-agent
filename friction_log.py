@@ -6,13 +6,38 @@
 import csv
 import os
 import datetime
-import fcntl
+from contextlib import contextmanager
+
+try:
+    import fcntl
+except ImportError:  # Windows fallback; see trade_logger.py for rationale.
+    fcntl = None
+    import msvcrt
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 FRICTION_LOG = os.path.join(_DIR, 'friction_log.local.csv')
 
 _HEADER = ['time', 'account', 'action', 'code', 'name', 'decision_price', 'order_type',
            'limit_price', 'fail_count_before', 'result', 'actual_fill_price', 'slippage', 'note']
+
+
+@contextmanager
+def _exclusive_file_lock(handle):
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+    try:
+        yield
+    finally:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def record_friction(account, action, code, name, decision_price, order_type, limit_price,
@@ -27,15 +52,14 @@ def record_friction(account, action, code, name, decision_price, order_type, lim
         row = [now, account, action, code, name, decision_price, order_type,
                limit_price or '', fail_count_before, result, actual_fill_price or '', slippage, note]
 
-        file_exists = os.path.exists(FRICTION_LOG)
-        with open(FRICTION_LOG, 'a', newline='', encoding='utf-8') as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            try:
+        with open(FRICTION_LOG, 'a+', newline='', encoding='utf-8') as f:
+            with _exclusive_file_lock(f):
+                f.seek(0, os.SEEK_END)
+                is_empty = f.tell() == 0
                 writer = csv.writer(f)
-                if not file_exists:
+                if is_empty:
                     writer.writerow(_HEADER)
                 writer.writerow(row)
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                f.flush()
     except OSError as e:
         print(f'⚠️ 写摩擦日志失败（不影响交易本身）: {e}')

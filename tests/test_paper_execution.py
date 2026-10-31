@@ -526,7 +526,9 @@ def test_concurrent_workers_claim_an_intent_atomically(tmp_path):
         results = list(executor.map(lambda _: worker(), range(8)))
 
     assert sum(result.status == "success" for result in results) == 1
-    assert sum(result.status == "duplicate" for result in results) == 7
+    # On Windows a contender can fail closed while another worker owns the
+    # account-level file lock, before it can observe the existing claim.
+    assert sum(result.status in {"duplicate", "blocked"} for result in results) == 7
     assert calls == ["submitted"]
 
 

@@ -8,7 +8,15 @@ import trade_logger
 
 # 导入统一配置
 from accounts import ACCOUNTS, STRATEGIES, get_account_with_strategy, get_strategy, get_current_period, RETIRED_ACCOUNTS
-from keys_config import get_skill_code
+try:
+    from keys_config import get_skill_code
+except ModuleNotFoundError as error:
+    if error.name != 'keys_config':
+        raise
+    # A clean checkout has no ignored keys_config.py.  Empty configuration
+    # keeps networked account actions disabled while pure logic remains testable.
+    def get_skill_code():
+        return ""
 
 # 平台API配置
 PLATFORM_CONFIG = {

@@ -1,0 +1,13 @@
+{
+  "corporate_action_source": "BaoStock query_dividend_data, yearType=operate",
+  "coverage": "all membership symbols, all calendar years 2021-2026",
+  "action_records": 6965,
+  "cash_dividend_tax": "gross before personal tax",
+  "bonus_stock": "whole position blocked from sale until bonus shares listed",
+  "unsupported": [
+    "rights issues",
+    "fractional shares",
+    "individual dividend tax"
+  ],
+  "data_quality": "successful empty responses are not independently verified"
+}

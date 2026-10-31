@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_HALF_UP
 import math
 from typing import Literal
 
@@ -43,6 +44,7 @@ class BacktestConfig:
     lot_size: int = 100
     investable_fraction: float = 0.98
     maximum_participation_rate: float = 0.0025
+    personal_dividend_tax: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,18 @@ class Position:
     entry_gap: float
     last_price: float
     holding_days: int = 0
+    corporate_cash: float = 0.0
+    original_cost: float = 0.0
+    dividend_entitlements: list[dict] = field(default_factory=list)
+
+
+def _dividend_tax_rate(entry_date: pd.Timestamp, sale_date: pd.Timestamp) -> float:
+    """Tax for an individual investor's single, fully sold original lot."""
+    if sale_date <= entry_date + pd.DateOffset(months=1):
+        return 0.20
+    if sale_date <= entry_date + pd.DateOffset(years=1):
+        return 0.10
+    return 0.0
 
 
 class MembershipResolver:
@@ -112,6 +126,7 @@ def prepare_features(prices: pd.DataFrame) -> pd.DataFrame:
         if column in frame:
             frame[column] = pd.to_numeric(frame[column], errors="coerce")
     grouped = frame.groupby("code", group_keys=False)
+    frame['prior_actual_close'] = grouped['close'].shift(1)
     raw_return = np.where(
         frame["preclose"] > 0, frame["close"] / frame["preclose"] - 1.0, np.nan
     )
@@ -314,12 +329,14 @@ def _position_scale(date: pd.Timestamp, benchmark_by_date: pd.DataFrame, spec: S
     return 0.25
 
 
-def _price_limit(code: str) -> float:
+def _price_limit(code: str, is_st: bool = False) -> float:
     # Research universe excludes ST names and Beijing listings.  Since the
     # sample starts after the ChiNext registration reform, 300/301 and STAR
     # names use the broad 20% band; main-board names use 10%.
     if code.startswith("sh.688") or code.startswith("sz.300") or code.startswith("sz.301"):
         return 0.20
+    if is_st:
+        return 0.05
     return 0.10
 
 
@@ -340,27 +357,32 @@ def _tick_price(price: float, side: str) -> float:
 
 
 def _limit_reference(row: pd.Series) -> float:
-    daily_return = row.get("daily_return", np.nan)
-    close = row.get("close", np.nan)
-    if pd.notna(daily_return) and pd.notna(close) and 1.0 + float(daily_return) > 0:
-        return float(close) / (1.0 + float(daily_return))
+    # Exchange ex-right reference is available before the opening auction.
     return float(row["preclose"])
 
 
+def _exchange_limit_price(reference: float, rate: float) -> float:
+    return float((Decimal(str(reference)) * (Decimal('1') + Decimal(str(rate)))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+
+
 def _buy_blocked(row: pd.Series) -> bool:
+    """Conservative opening-auction proxy: do not buy at the upper limit."""
     reference = _limit_reference(row)
-    if row["tradestatus"] != 1 or row["volume"] <= 0 or reference <= 0:
+    opening = row.get("open", np.nan)
+    if row["tradestatus"] != 1 or pd.isna(opening) or opening <= 0 or not np.isfinite(reference) or reference <= 0:
         return True
-    upper = reference * (1.0 + _price_limit(str(row["code"])))
-    return row["low"] >= upper - 0.011
+    upper = _exchange_limit_price(reference, _price_limit(str(row["code"]), bool(row.get('isST', 0))))
+    return float(opening) >= upper - 0.005
 
 
 def _sell_blocked(row: pd.Series) -> bool:
+    """Conservative opening-auction proxy: do not sell at the lower limit."""
     reference = _limit_reference(row)
-    if row["tradestatus"] != 1 or row["volume"] <= 0 or reference <= 0:
+    opening = row.get("open", np.nan)
+    if row["tradestatus"] != 1 or pd.isna(opening) or opening <= 0 or not np.isfinite(reference) or reference <= 0:
         return True
-    lower = reference * (1.0 - _price_limit(str(row["code"])))
-    return row["high"] <= lower + 0.011
+    lower = _exchange_limit_price(reference, -_price_limit(str(row["code"]), bool(row.get('isST', 0))))
+    return float(opening) <= lower + 0.005
 
 
 def _stamp_tax(date: pd.Timestamp, config: BacktestConfig) -> float:
@@ -400,7 +422,8 @@ def _metrics(
     if equity_curve.empty:
         return {}
     equity = equity_curve.set_index("date")["equity"]
-    returns = equity.pct_change().dropna()
+    returns = equity.pct_change()
+    returns.iloc[0] = equity.iloc[0] / initial_capital - 1.0
     years = max(len(returns) / 252.0, 1.0 / 252.0)
     total_return = equity.iloc[-1] / initial_capital - 1.0
     annual_return = (equity.iloc[-1] / initial_capital) ** (1.0 / years) - 1.0
@@ -408,7 +431,7 @@ def _metrics(
     sharpe = returns.mean() / returns.std(ddof=0) * np.sqrt(252) if returns.std(ddof=0) > 0 else 0.0
     downside = returns[returns < 0].std(ddof=0)
     sortino = returns.mean() / downside * np.sqrt(252) if downside and downside > 0 else 0.0
-    drawdown = _max_drawdown(equity)
+    drawdown = _max_drawdown(pd.concat([pd.Series([initial_capital]), equity.reset_index(drop=True)], ignore_index=True))
     winners = trades[trades["net_pnl"] > 0] if not trades.empty else trades
     losers = trades[trades["net_pnl"] < 0] if not trades.empty else trades
     gross_profit = winners["net_pnl"].sum() if not winners.empty else 0.0
@@ -441,6 +464,7 @@ def run_backtest(
     start_date: str,
     end_date: str,
     config: BacktestConfig | None = None,
+    corporate_actions: pd.DataFrame | None = None,
 ) -> dict:
     """Run one strategy specification and return metrics plus audit tables."""
     config = config or BacktestConfig()
@@ -469,6 +493,7 @@ def run_backtest(
     benchmark_features["ma20"] = benchmark_features["close"].rolling(20).mean()
     benchmark_features["ma60"] = benchmark_features["close"].rolling(60).mean()
     benchmark_by_date = benchmark_features.set_index("date")
+    prior_benchmark_by_date = benchmark_by_date.shift(1)
 
     cash = config.initial_capital
     positions: dict[str, Position] = {}
@@ -480,6 +505,23 @@ def run_backtest(
     turnover_notional = 0.0
     execution_audit: Counter[str] = Counter()
     slippage = config.slippage_bps / 10_000.0
+    action_records: list[dict] = []
+    entitlements: list[dict] = []
+    action_by_registration = {}
+    if corporate_actions is not None:
+        for action in corporate_actions.to_dict('records'):
+            registration = pd.to_datetime(action.get('dividRegistDate'), errors='coerce')
+            if pd.isna(registration):
+                raise ValueError('corporate action missing registration date')
+            action_by_registration.setdefault(registration.normalize(), []).append(action)
+
+    def action_number(action, field):
+        value = pd.to_numeric(action.get(field), errors='coerce')
+        return 0.0 if pd.isna(value) else float(value)
+
+    def action_date(action, field, fallback):
+        value = pd.to_datetime(action.get(field), errors='coerce')
+        return fallback if pd.isna(value) else value.normalize()
 
     def mark_price(code: str, day_rows: pd.DataFrame, field: str = "close") -> float:
         if code in day_rows.index and pd.notna(day_rows.at[code, field]):
@@ -487,7 +529,10 @@ def run_backtest(
         return positions[code].last_price
 
     def portfolio_value(day_rows: pd.DataFrame, field: str) -> float:
-        return cash + sum(position.shares * mark_price(code, day_rows, field) for code, position in positions.items())
+        receivables = sum(item['cash'] for item in entitlements if item['adjusted'] and not item['cash_paid'])
+        pending_stock = sum(item['stock'] * mark_price(item['code'], day_rows, field)
+                            for item in entitlements if item['adjusted'] and not item['stock_delivered'] and item['code'] in positions)
+        return cash + receivables + pending_stock + sum(position.shares * mark_price(code, day_rows, field) for code, position in positions.items())
 
     def sell(code: str, raw_price: float, date: pd.Timestamp, reason: str) -> bool:
         nonlocal cash, turnover_notional
@@ -495,9 +540,12 @@ def run_backtest(
         price = _tick_price(float(raw_price) * (1.0 - slippage), "sell")
         amount = position.shares * price
         fee = _transaction_fee(amount, "sell", date, config)
-        cash += amount - fee
-        cost_basis = position.shares * position.entry_price + position.entry_fee
-        net_pnl = amount - fee - cost_basis
+        dividend_tax = (sum(item['cash'] for item in position.dividend_entitlements)
+                        * _dividend_tax_rate(position.entry_date, date)
+                        if config.personal_dividend_tax else 0.0)
+        cash += amount - fee - dividend_tax
+        cost_basis = position.original_cost or (position.shares * position.entry_price + position.entry_fee)
+        net_pnl = amount - fee + position.corporate_cash - dividend_tax - cost_basis
         trade_records.append(
             {
                 "code": code,
@@ -511,6 +559,7 @@ def run_backtest(
                 "net_pnl": net_pnl,
                 "net_return": net_pnl / cost_basis if cost_basis > 0 else 0.0,
                 "entry_gap": position.entry_gap,
+                "dividend_tax": dividend_tax,
             }
         )
         turnover_notional += amount
@@ -521,6 +570,33 @@ def run_backtest(
     for date in trade_dates:
         date = pd.Timestamp(date)
         day_rows = by_date[date]
+        adjusted_codes_today = set()
+        for item in entitlements:
+            if not item['adjusted'] and date >= item['operate']:
+                if item['code'] not in positions:
+                    raise RuntimeError('corporate-action position missing before ex date')
+                position = positions[item['code']]
+                if item['code'] not in day_rows.index:
+                    raise RuntimeError(f"missing ex-date bar for {item['code']} on {date.date()}")
+                ex_row = day_rows.loc[item['code']]
+                prior = ex_row.get('prior_actual_close')
+                reference = ex_row.get('preclose')
+                if pd.isna(prior) or pd.isna(reference) or prior <= 0 or reference <= 0:
+                    raise RuntimeError(f"missing ex-date reference for {item['code']} on {date.date()}")
+                if item['code'] not in adjusted_codes_today:
+                    position.entry_price *= float(reference / prior)
+                    adjusted_codes_today.add(item['code'])
+                item['adjusted'] = True
+            if not item['cash_paid'] and date >= item['pay_date']:
+                cash += item['cash']
+                item['cash_paid'] = True
+            if not item['stock_delivered'] and date >= item['stock_date']:
+                # Until stock listing, do not sell the original lot: the
+                # position represents an indivisible corporate-action lot.
+                if item['code'] not in positions:
+                    raise RuntimeError('pending stock entitlement lost its position')
+                positions[item['code']].shares += item['stock']
+                item['stock_delivered'] = True
         membership_today = resolver.on(date)
         member_codes = membership_today.intersection(day_rows.index)
         if member_codes:
@@ -538,6 +614,9 @@ def run_backtest(
         for code, reason in list(pending_exits.items()):
             if code not in positions:
                 continue
+            if any(item['code'] == code and not item['stock_delivered'] for item in entitlements):
+                execution_audit['sell_blocked_pending_stock'] += 1
+                continue
             execution_audit["sell_attempts"] += 1
             if code not in day_rows.index:
                 execution_audit["sell_missing_bar"] += 1
@@ -551,7 +630,7 @@ def run_backtest(
                 execution_audit["sell_blocked_limit"] += 1
 
         equity_open = portfolio_value(day_rows, "open")
-        scale = _position_scale(date, benchmark_by_date, spec)
+        scale = _position_scale(date, prior_benchmark_by_date, spec)
         target_value = equity_open * config.investable_fraction / spec.max_positions * scale
         for code in list(pending_buys):
             execution_audit["buy_attempts"] += 1
@@ -609,6 +688,7 @@ def run_backtest(
                 entry_fee=fee,
                 entry_gap=float(row["open"] / row["preclose"] - 1.0) if row["preclose"] > 0 else 0.0,
                 last_price=float(row["close"]),
+                original_cost=amount + fee,
             )
         pending_buys = []
 
@@ -616,6 +696,8 @@ def run_backtest(
         # appear inside one daily bar, choose the stop first (conservative path).
         for code, position in list(positions.items()):
             if code not in day_rows.index:
+                continue
+            if any(item['code'] == code and not item['stock_delivered'] for item in entitlements):
                 continue
             row = day_rows.loc[code]
             position.last_price = float(row["close"])
@@ -665,6 +747,36 @@ def run_backtest(
                 "exposure": gross / equity if equity > 0 else 0.0,
             }
         )
+
+        # Entitlement is based on holdings at the registration-day close.
+        # Gross cash is used: personal dividend tax depends on holding period.
+        for action in action_by_registration.get(date.normalize(), []):
+            code = action['code']
+            if code not in positions:
+                continue
+            pos = positions[code]
+            operate = action_date(action, 'dividOperateDate', date + pd.Timedelta(days=1))
+            # Missing settlement dates remain pending rather than inventing
+            # tradable shares or spendable cash on the ex date.
+            pay = action_date(action, 'dividPayDate', pd.Timestamp.max.normalize())
+            stock_date = action_date(action, 'dividStockMarketDate', pd.Timestamp.max.normalize())
+            stock_ratio = action_number(action, 'dividStocksPs') + action_number(action, 'dividReserveToStockPs')
+            stock = int(round(pos.shares * stock_ratio))
+            dividend = pos.shares * action_number(action, 'dividCashPsBeforeTax')
+            if stock_ratio < 0 or dividend < 0 or stock_date < operate or pay < operate:
+                raise ValueError(f'invalid corporate action dates or amounts for {code}')
+            entitlements.append({'code': code, 'cash': dividend, 'stock': stock,
+                                 'pay_date': pay, 'stock_date': stock_date,
+                                 'cash_paid': dividend == 0, 'stock_delivered': stock == 0})
+            pos.corporate_cash += dividend
+            pos.dividend_entitlements.append(entitlements[-1])
+            # Apply the exchange reference ratio at the ex date, not on the
+            # registration close; recorded below as a scheduled adjustment.
+            entitlements[-1].update(operate=operate, adjusted=False, stock_ratio=stock_ratio,
+                                    cash_per_share=action_number(action, 'dividCashPsBeforeTax'))
+            action_records.append({'code': code, 'registration_date': date, 'operate_date': operate,
+                                   'shares_at_registration': pos.shares, 'cash_gross': dividend,
+                                   'bonus_shares': stock, 'pay_date': pay, 'stock_date': stock_date})
 
         # Close-of-day exits to be attempted next open.
         membership = membership_today
@@ -732,6 +844,8 @@ def run_backtest(
 
     equal_weight_curve = pd.DataFrame(equal_weight_returns)
     if not equal_weight_curve.empty:
+        # The portfolio starts in cash at the first close, not before it.
+        equal_weight_curve.loc[equal_weight_curve.index[0], 'return'] = 0.0
         equal_weight_curve["equity"] = (
             (1.0 + equal_weight_curve["return"]).cumprod() * config.initial_capital
         )
@@ -755,6 +869,7 @@ def run_backtest(
         benchmark_metrics = {}
     return {
         "strategy": spec.name,
+        "initial_capital": config.initial_capital,
         "start_date": start_date,
         "end_date": end_date,
         "metrics": metrics,
@@ -764,4 +879,5 @@ def run_backtest(
         "equity_curve": equity_curve,
         "trades": trades,
         "open_positions": open_positions,
+        "corporate_action_audit": pd.DataFrame(action_records),
     }

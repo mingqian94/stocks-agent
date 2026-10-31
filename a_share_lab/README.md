@@ -14,6 +14,37 @@ python -m a_share_lab.sequoia_x
 python -m pytest -q tests/test_a_share_lab.py
 ```
 
+日常验证单个既有策略时，不要重跑全量实验：
+
+```powershell
+python -m a_share_lab.quick_backtest --strategy risk_adjusted20_4_ma20 `
+  --start 2025-01-01 --end 2026-10-31
+```
+
+它验证本地缓存和公司行动覆盖，按与正式回测相同的完整预热历史、分红税和公司行动口径回放一条策略；默认只打印结果，不会下载数据或写文件。
+
+## 冻结前向观察审计
+
+`forward_audit` 只重放两条在 2026-08 前冻结的策略：
+`daily_breakout_2_fixed` 和 `risk_adjusted20_4_ma20`。它不会筛选新参数，也不读取
+账户、密钥或订单流水。结果是基于公开日线和代理成交的研究证据，不能替代模拟盘或券商成交记录。
+
+```powershell
+# 首次下载使用独立缓存目录；不要用 --refresh 覆盖已有快照。
+python -m a_share_lab.experiments --download --end 2026-10-31 `
+  --cache-dir data/a_share_lab_new --output-dir research/results/new_snapshot
+# 单独下载全部股票、年份的公司行动后才能运行一致的扣税审计。
+python -m a_share_lab.corporate_action_download --cache-dir data/a_share_lab_new
+python -m a_share_lab.forward_audit --start 2026-08-01 --end 2026-10-31 `
+  --cache-dir data/a_share_lab_new
+```
+
+审计会写出 `research/results/forward_current/a_share_forward_audit.csv` 和同名 JSON，并固定检查：
+至少 63 个交易日、最大回撤不低于 -30%、扣费后跑赢 CSI800、以及高成本情景收益为正。
+任何条件不通过都只表示继续观察或淘汰，绝不构成自动交易授权。
+
+这是事后公开日线重放，不是当时实际运行的前向模拟记录。当前入口会使用完整公司行动和个人分红税口径，结果默认写到 `research/results/forward_current/`；根目录下较早的审计文件仅保留作历史对照。
+
 ## 可选 Kronos 信号（低资源模式）
 
 Kronos 仅产生收盘后横截面分数，实际成交仍由本目录的 A 股撮合引擎处理。
@@ -50,7 +81,22 @@ python -m a_share_lab.kronos_experiment `
 
 ## 研究边界
 
+### 公司行动试验性修正
+
+回测引擎可通过 `run_backtest(..., corporate_actions=...)` 接收 BaoStock 分红明细。
+模型按登记日收盘持股记录权益，按除权日调整止损参考价、派息日入账税前现金、
+送转股上市日增加可卖股份；送转股未上市期间保守地阻止该持仓整体卖出。
+现金分红采用税前金额，未模拟个人持股期限相关税、碎股、配股及其他公司行动；
+这不是券商级账务模拟。默认传 `None` 保留旧回测行为。
+
+`corporate_action_replay` 使用的明细只覆盖旧版回测持仓且参考价变化超过 0.5% 的
+候选事件，策略路径改变后会出现未覆盖事件。其输出仅用于工程和敏感性探索，
+不能据此判断收益、比较策略或称为完整修正。必须先补全股票池全期间的公司行动、
+核对失败和日期覆盖，再做独立验证与正式重跑。
+
 这是日线代理实验，不能冒充当前 `stock_auto_trade.py` 的盘中 3 分钟扫描回测。它回答的是：“如果只用每天收盘后可知的数据，下一开盘执行，这类动量/反转假设是否仍有净收益？”
+
+开盘买入价在涨停或开盘卖出价在跌停时，保守地判为不成交；不会因为日内开板而事后假定按开盘价成交。开盘时未触及价格限制并不保证实际成交，日线仍看不到集合竞价排队与流动性。分级市场仓位使用上一交易日的收盘与均线。中证800对照为价格指数，并非股息再投资的总收益指数；每日等权对照仅用于研究，未包含换仓成本。
 
 第一版仍有明确限制：
 
