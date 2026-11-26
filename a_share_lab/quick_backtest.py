@@ -16,10 +16,11 @@ from .data import default_cache_dir, load_public_bundle, validate_cache_coverage
 from .corporate_action_download import load_complete_actions
 from .engine import BacktestConfig, prepare_features, run_backtest
 from .experiments import _flat_result, strategy_presets
+from .research_library import library_specs, prepare_library_features
 
 
 def available_specs():
-    return {spec.name: spec for spec in strategy_presets()}
+    return {spec.name: spec for spec in strategy_presets() + library_specs()}
 
 
 def run_quick_backtest(
@@ -46,7 +47,8 @@ def run_quick_backtest(
     # of calendar days can fail across long holidays and IPO history gaps.
     warmup_start = bundle.prices['date'].min()
     prices = bundle.prices[bundle.prices["date"].between(warmup_start, end)].copy()
-    prepared = prepare_features(prices)
+    prepare = prepare_library_features if strategy_name.startswith("lib_") else prepare_features
+    prepared = prepare(prices)
     result = run_backtest(
         prepared,
         bundle.memberships,
@@ -59,7 +61,7 @@ def run_quick_backtest(
     )
     record = _flat_result(result, "quick_replay")
     record.update(
-        strategy_origin="existing_frozen_preset",
+        strategy_origin="exploratory_library" if strategy_name.startswith("lib_") else "existing_frozen_preset",
         prepared_start_date=warmup_start.date().isoformat(),
         evidence_type="daily_public_data_proxy",
     )

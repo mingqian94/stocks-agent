@@ -22,7 +22,7 @@ import pandas as pd
 
 EntryModel = Literal[
     "daily_breakout", "daily_rank", "momentum_5d", "risk_adjusted_20d", "reversal_10d",
-    "external_score", "high_tight_flag", "rps120_near_high", "ma5_cross_ma20_volume15",
+    "external_score", "high_tight_flag", "rps120_near_high", "ma5_cross_ma20_volume15", "library_score",
 ]
 ExitModel = Literal["fixed_only", "ma20", "ma60", "momentum_5d"]
 MarketGate = Literal["none", "ma20", "ma60"]
@@ -75,6 +75,7 @@ class StrategySpec:
     # scales new-buy sizing down when the benchmark is below its own MA60,
     # instead of the binary trade/no-trade market_gate above.
     position_scaling: Literal["none", "market_ma60_tiered"] = "none"
+    entry_frequency: Literal["daily", "weekly"] = "daily"
 
 
 @dataclass
@@ -214,7 +215,11 @@ def select_candidates(day: pd.DataFrame, spec: StrategySpec) -> pd.DataFrame:
     if eligible.empty:
         return eligible.assign(score=pd.Series(dtype=float))
 
-    if spec.entry_model == "daily_breakout":
+    if spec.entry_model == "library_score":
+        from .research_library import score_members
+        eligible["score"] = score_members(day, spec.name).reindex(eligible.index)
+        eligible = eligible[eligible["score"] >= spec.minimum_external_score]
+    elif spec.entry_model == "daily_breakout":
         mask = eligible["daily_return"].between(
             spec.minimum_daily_return, spec.maximum_daily_return, inclusive="both"
         )
@@ -477,7 +482,11 @@ def run_backtest(
         "ma5_cross_ma20_volume15": {"ma5", "ma5_previous", "ma20_previous", "volume20"},
     }
     required_features |= sequoia_requirements.get(spec.entry_model, set())
-    if required_features.issubset(prices.columns):
+    if spec.entry_model == "library_score":
+        from .research_library import FEATURES, prepare_library_features
+        needed = set(FEATURES) - {"market_breadth20"}
+        features = prices.copy() if needed.issubset(prices.columns) else prepare_library_features(prices)
+    elif required_features.issubset(prices.columns):
         features = prices.copy()
     elif spec.entry_model in sequoia_requirements:
         features = prepare_sequoia_features(prices)
@@ -487,6 +496,14 @@ def run_backtest(
     end = pd.Timestamp(end_date)
     features = features[(features["date"] <= end)].copy()
     trade_dates = sorted(features.loc[features["date"].between(start, end), "date"].unique())
+    if spec.entry_frequency not in ("daily", "weekly"):
+        raise ValueError("unsupported entry frequency")
+    weekly_closes = set()
+    for raw_date in trade_dates:
+        d = pd.Timestamp(raw_date)
+        week = d.to_period("W-FRI")
+        weekly_closes = {x for x in weekly_closes if x.to_period("W-FRI") != week}
+        weekly_closes.add(d)
     by_date = {pd.Timestamp(date): day.set_index("code", drop=False) for date, day in features.groupby("date")}
     resolver = MembershipResolver(memberships)
     benchmark_features = benchmark.copy().sort_values("date")
@@ -811,12 +828,13 @@ def run_backtest(
                     pd.notna(market_row[spec.market_gate])
                     and market_row["close"] > market_row[spec.market_gate]
                 )
-        if slots and market_allows_entry:
+        entry_day = spec.entry_frequency == "daily" or date in weekly_closes
+        if slots and market_allows_entry and entry_day:
             eligible_codes = membership.intersection(day_rows.index)
             candidates = select_candidates(day_rows.loc[list(eligible_codes)], spec)
             excluded = set(positions) | set(pending_buys)
             pending_buys = [code for code in candidates["code"] if code not in excluded][:slots]
-        elif slots and not market_allows_entry:
+        elif slots and entry_day and not market_allows_entry:
             execution_audit["market_gate_blocked_days"] += 1
 
     # Terminal performance is mark-to-market.  Forcing a final-close sale would

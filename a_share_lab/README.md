@@ -1,5 +1,19 @@
 # A 股公开数据策略实验室
 
+策略与特征积累入口见 [研究目录](RESEARCH_CATALOG.md)。新增四条 `lib_` 探索策略可通过 `quick_backtest` 运行；外部框架、财务及ETF方向的待接入条件也在目录中逐项记录。
+
+单项动量、低波与组合的探索性对照入口：`python -m a_share_lab.factor_ablation --output-dir research/results/factor_ablation_NEW`。结果需结合同规则下的成本和年度表现解释。
+
+每周买入检查实验：`python -m a_share_lab.weekly_entry_experiment --output-dir research/results/weekly_entry_NEW`。卖出和止损仍每日检查；不是每周全组合调仓。
+
+批量验证新增四条策略（两个历史区间×基础/高成本，共16组）：
+
+```powershell
+python -m a_share_lab.library_validation --output-dir research/results/library_validation_NEW
+```
+
+输出目录必须尚不存在，防止覆盖已完成的实验。入口验证缓存覆盖及公司行动，使用个人分红税；高成本为佣金5bp、单边滑点10bp。输出协议、累计收益/回撤汇总、逐年收益、每日权益和交易明细。所有历史区间都标为探索，不能作为冻结样本外或真实前向成绩。
+
 这个目录用于公开、可重复的日线研究，不读取真实账户、密钥或券商 API，也不会向模拟盘/实盘下单。
 
 数据来源、接口、当前快照规模以及“Git 中包含/不包含什么”的完整说明见仓库根目录 [`README.md`](../README.md)。核心行情来自 BaoStock 0.9.3；原始逐股票日线只保存在被 Git 忽略的本地缓存中。
