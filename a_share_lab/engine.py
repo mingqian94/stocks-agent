@@ -76,6 +76,8 @@ class StrategySpec:
     # instead of the binary trade/no-trade market_gate above.
     position_scaling: Literal["none", "market_ma60_tiered"] = "none"
     entry_frequency: Literal["daily", "weekly"] = "daily"
+    ma20_exit_confirm_days: int = 1
+    ma20_exit_buffer: float = 0.0
 
 
 @dataclass
@@ -91,6 +93,7 @@ class Position:
     corporate_cash: float = 0.0
     original_cost: float = 0.0
     dividend_entitlements: list[dict] = field(default_factory=list)
+    ma20_below_days: int = 0
 
 
 def _dividend_tax_rate(entry_date: pd.Timestamp, sale_date: pd.Timestamp) -> float:
@@ -473,6 +476,8 @@ def run_backtest(
 ) -> dict:
     """Run one strategy specification and return metrics plus audit tables."""
     config = config or BacktestConfig()
+    if spec.ma20_exit_confirm_days < 1 or not 0 <= spec.ma20_exit_buffer < 1:
+        raise ValueError("invalid MA20 exit confirmation or buffer")
     required_features = {
         "signal_price", "return_5d", "return_10d", "return_20d", "ma20", "ma60", "history_days"
     }
@@ -800,11 +805,14 @@ def run_backtest(
         for code, position in positions.items():
             reason = None
             row = day_rows.loc[code] if code in day_rows.index else None
+            if row is not None and row["tradestatus"] == 1 and pd.notna(row["ma20"]) and pd.notna(row["signal_price"]):
+                below = row["signal_price"] < row["ma20"] * (1.0 - spec.ma20_exit_buffer)
+                position.ma20_below_days = position.ma20_below_days + 1 if below else 0
             if code not in membership:
                 reason = "left_universe"
             elif spec.max_holding_days is not None and position.holding_days >= spec.max_holding_days:
                 reason = "time_exit"
-            elif row is not None and spec.exit_model == "ma20" and row["signal_price"] < row["ma20"]:
+            elif row is not None and row["tradestatus"] == 1 and spec.exit_model == "ma20" and position.ma20_below_days >= spec.ma20_exit_confirm_days:
                 reason = "ma20_exit"
             elif row is not None and spec.exit_model == "ma60" and row["signal_price"] < row["ma60"]:
                 reason = "ma60_exit"

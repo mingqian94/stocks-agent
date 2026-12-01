@@ -1,0 +1,9 @@
+{
+  "comparable_bars": 25301,
+  "recorded_action_dates": 68,
+  "exceptions": 2,
+  "changed_reference_no_dividend_record": 0,
+  "reference_mismatch_with_action": 2,
+  "action_without_comparable_bar": 0,
+  "tolerance_yuan": 0.02
+}

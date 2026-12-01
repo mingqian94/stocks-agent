@@ -1,0 +1,3 @@
+code,date,prior_close,preclose,dividOperateDate,dividCashPsBeforeTax,dividStocksPs,dividReserveToStockPs,has_action,expected_reference,difference,issue
+sh.603444,2026-11-13,339.45,333.47,2026-11-13,6.0,0.0,0.0,True,333.45,0.020000000000038654,reference_mismatch
+sz.000333,2026-11-30,92.99,92.51,2026-11-30,0.5,0.0,0.0,True,92.49,0.020000000000010232,reference_mismatch

@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+from dataclasses import replace
 
 from a_share_lab.engine import (
     BacktestConfig,
@@ -57,6 +58,27 @@ def _memberships(codes):
             "code": codes,
         }
     )
+
+
+def test_ma20_confirmation_and_buffer_wait_for_next_open():
+    dates = pd.bdate_range("2024-01-01", periods=7)
+    raw = pd.DataFrame([_row(d, "sh.600000", 10, 10.1, 9.9, 10, 10) for d in dates])
+    features = prepare_features(raw)
+    features["history_days"] = 100
+    features["daily_return"] = .05
+    features["previous_day_return"] = .01
+    features["ma20"] = 1.0
+    features["signal_price"] = [1.1, .99, 1.01, .97, .97, 1.01, 1.01]
+    base = StrategySpec(name="test", entry_model="daily_breakout", max_positions=1,
+                        stop_loss=-.5, take_profit=None, max_holding_days=None,
+                        minimum_history=1, minimum_amount=0, exit_model="ma20")
+    exits = []
+    for spec in (base, replace(base, ma20_exit_confirm_days=2),
+                 replace(base, ma20_exit_buffer=.02)):
+        result = run_backtest(features, _memberships(["sh.600000"]), _benchmark(dates),
+                              spec, str(dates[0].date()), str(dates[-1].date()))
+        exits.append(pd.Timestamp(result["trades"].iloc[0]["exit_date"]))
+    assert exits == [dates[2], dates[5], dates[4]]
 
 
 def test_daily_breakout_uses_previous_day_confirmation():
